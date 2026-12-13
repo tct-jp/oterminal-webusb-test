@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>o-Terminal pilot ファーム書き込み</title>
+<style>
+  body { font-family: system-ui, "Noto Sans JP", sans-serif; margin: 0; padding: 16px; background: #f4f6f8; color: #222; }
+  h1 { font-size: 20px; margin: 0 0 12px; }
+  .box { background: #fff; border-radius: 10px; padding: 12px 16px; margin-bottom: 12px; box-shadow: 0 1px 3px #0002; }
+  button { font-size: 18px; padding: 10px 16px; border-radius: 8px; border: 1px solid #888; background: #fff; }
+  button.main { background: #c62828; color: #fff; border-color: #c62828; }
+  button:disabled { opacity: .4; }
+  progress { width: 100%; height: 24px; }
+  #log { background: #111; color: #9f9; font: 13px/1.4 monospace; height: 300px; overflow-y: auto;
+         padding: 8px; border-radius: 8px; white-space: pre-wrap; }
+  .small { font-size: 13px; color: #666; }
+  a { font-size: 16px; }
+</style>
+</head>
+<body>
+<h1>o-Terminal pilot ファーム書き込み <span class="small">（ページ v0.4.0・esptool-js 0.7.1）</span></h1>
+<div class="box">
+  <div>書き込むファーム：<b id="fwname">読み込み中…</b> <span id="fwver"></span></div>
+  <div class="small">モニターを別のタブで開いている場合は閉じてください（同じ USB を同時には使えません）。書き込み中は USB を抜かないでください。</div>
+</div>
+<div class="box">
+  <button id="btnFlash" class="main" disabled>書き込む</button>
+  <a href="./">モニターに戻る</a>
+  <p><progress id="prog" value="0" max="100"></progress> <span id="pct"></span></p>
+</div>
+<div id="log"></div>
+<script type="module">
+import { ESPLoader, Transport, WebUSBSerialPort } from './lib/esptool-js-0.7.1.js';
+
+const FW_DIR = 'fw/monitor/';
+const $ = id => document.getElementById(id);
+function log(s) { const L = $('log'); L.textContent += s + '\n'; L.scrollTop = L.scrollHeight; }
+const terminal = { clean() {}, writeLine: s => log(s), write: s => { const L = $('log'); L.textContent += s; L.scrollTop = L.scrollHeight; } };
+
+let manifest = null;
+async function loadManifest() {
+  try {
+    manifest = await (await fetch(FW_DIR + 'manifest.json?t=' + Date.now(), { cache: 'no-store' })).json();
+    $('fwname').textContent = manifest.name; $('fwver').textContent = 'v' + manifest.version;
+    $('btnFlash').disabled = !navigator.usb;
+    if (!navigator.usb) log('このブラウザは WebUSB 非対応です（Chrome で開いてください）');
+  } catch (e) { $('fwname').textContent = '読み込み失敗'; log('manifest.json を読めません：' + e.message); }
+}
+
+async function pickPort() {          // 以前に許可した CH340 があれば選ぶ画面なしで使う
+  const list = (await navigator.usb.getDevices()).filter(d => d.vendorId === 0x1a86);
+  return list.length ? new WebUSBSerialPort(list[0]) : await WebUSBSerialPort.requestPort();
+}
+
+async function flash() {
+  $('btnFlash').disabled = true;
+  let transport = null;
+  try {
+    const files = [];
+    for (const f of manifest.files) {
+      const buf = new Uint8Array(await (await fetch(FW_DIR + f.path + '?v=' + manifest.version, { cache: 'no-store' })).arrayBuffer());
+      files.push({ data: buf, address: f.address });
+      log(`${f.path}：${buf.length} バイト → 0x${f.address.toString(16)}`);
+    }
+    const port = await pickPort();
+    transport = new Transport(port.asSerialPort(), false);
+    const loader = new ESPLoader({ transport, baudrate: 460800, romBaudrate: 115200, terminal });
+    log('基板を書き込みモードにしています（DTR/RTS）…');
+    const chip = await loader.main();
+    log('チップ：' + chip);
+    const total = files.reduce((a, f) => a + f.data.length, 0), done = new Array(files.length).fill(0);
+    await loader.writeFlash({
+      fileArray: files, flashMode: 'keep', flashFreq: 'keep', flashSize: 'keep', eraseAll: false, compress: true,
+      reportProgress: (i, written, size) => {
+        done[i] = files[i].data.length * written / size;
+        const p = Math.floor(done.reduce((a, b) => a + b, 0) / total * 100);
+        $('prog').value = p; $('pct').textContent = p + '%';
+      },
+    });
+    log('書き込み完了。基板をリセットします…');
+    await loader.after('hard_reset');
+    $('prog').value = 100; $('pct').textContent = '完了';
+    log('完了しました。「モニターに戻る」で表示を確認してください。');
+  } catch (e) {
+    log('エラー：' + (e && e.message ? e.message : e));
+    log('書き込みモードに入れない場合：基板の BOOT ボタンを押したまま RESET を押して離し、もう一度「書き込む」。');
+  } finally {
+    try { if (transport) await transport.disconnect(); } catch (_) {}
+    $('btnFlash').disabled = false;
+  }
+}
+
+$('btnFlash').onclick = flash;
+loadManifest();
+</script>
+</body>
+</html>

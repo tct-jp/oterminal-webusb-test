@@ -34,6 +34,7 @@
   <span id="status">未接続</span>
   <button id="btnFull">全画面</button>
   <span id="wake" class="small">画面の点灯維持：--</span>
+  <a href="flash.html" style="font-size:16px">ファーム書き込み</a>
 </div>
 <div class="cards">
   <div class="card"><div class="k">pH <span id="addr"></span></div><span class="v" id="ph">--</span></div>
@@ -51,7 +52,7 @@
 <p class="small">Chrome で開いてください（Samsung インターネットは WebUSB 非対応）。基板のファーム：pilot/fw/monitor。
 一度許可した基板は、ページを開いたときと USB をつないだときに自動で接続します。新しい版が公開されると 1 分以内に自動で読み込み直します。</p>
 <script>
-const VERSION = '0.3.0';                       // version.json と同じ値にして公開する
+const VERSION = '0.4.0';                       // version.json と同じ値にして公開する
 const VID = 0x1a86, BAUD = 115200;
 let dev = null, epIn = 0, epOut = 0, reading = false, lastRx = 0, lineBuf = '', busy = false;
 const dec = new TextDecoder('utf-8');
