@@ -71,11 +71,12 @@
 <div id="log"></div>
 <p class="small">Chrome で開いてください（Samsung インターネットは WebUSB 非対応）。基板のファーム：pilot/fw/monitor。
 グラフの記録はこのタブレットの中に 24 時間分（10 秒ごとの平均）残り、ページを読み込み直しても続きから表示します。
-一度許可した基板は、ページを開いたときと USB をつないだときに自動で接続します。新しい版が公開されると 1 分以内に自動で読み込み直します。</p>
+一度許可した基板は、ページを開いたとき・USB をつないだとき・通信が切れたとき（15 秒受信なしも含む）に自動で接続し直します（切断ボタンで切ったときを除く）。新しい版が公開されると 1 分以内に自動で読み込み直します。</p>
 <script>
-const VERSION = '0.6.2';                       // version.json と同じ値にして公開する
+const VERSION = '0.6.3';                       // version.json と同じ値にして公開する
 const VID = 0x1a86, BAUD = 115200;
 let dev = null, epIn = 0, epOut = 0, reading = false, lastRx = 0, lineBuf = '', busy = false, gen = 0;
+let manualOff = false, paused = false, openedAt = 0;   // manualOff：切断ボタンで切ったときは自動でつなぎ直さない
 const dec = new TextDecoder('utf-8');
 const $ = id => document.getElementById(id);
 $('ver').textContent = 'v' + VERSION;
@@ -136,7 +137,7 @@ async function openDevice(d) {
     await ch340Init();
     log(`接続：VID ${dev.vendorId.toString(16)} PID ${dev.productId.toString(16)}\n`);
     status('接続中', 'ok'); setButtons(true);
-    const my = ++gen, openedAt = Date.now();
+    const my = ++gen; openedAt = Date.now();
     readLoop(my);
     // 書き込みの直後などで基板が止まっていることがある：4 秒たっても何も届かなければ 1 回だけリセットする
     setTimeout(() => { if (my === gen && lastRx < openedAt) { log('# 基板から応答がないので、リセットします\n'); resetBoard(); } }, 4000);
@@ -147,6 +148,7 @@ async function openDevice(d) {
 }
 async function connectByButton() {
   if (!navigator.usb) { status('このブラウザは WebUSB 非対応（Chrome で開いてください）', 'ng'); return; }
+  manualOff = false;
   try { openDevice(await navigator.usb.requestDevice({ filters: [{ vendorId: VID }] })); }
   catch (e) { status('選択されませんでした', 'ng'); }
 }
@@ -156,9 +158,24 @@ async function autoConnect() {                 // 以前に許可した基板な
   if (list.length) openDevice(list[0]);
 }
 async function disconnect() {
-  reading = false;
-  try { await dev.close(); } catch (_) {}
-  status('未接続'); setButtons(false);
+  manualOff = true;
+  await closeDev();
+  status('未接続（切断ボタン）'); setButtons(false);
+}
+async function closeDev() {                     // 受信を止めて USB を閉じる（つなぎ直しの前にも使う）
+  reading = false; gen++;
+  try { if (dev && dev.opened) await dev.close(); } catch (_) {}
+}
+// ---- 自動のつなぎ直し：3 秒ごとに確認 ----
+//  ・USB が閉じている／受信エラーで止まった → 以前に許可した基板を探してつなぐ
+//  ・つながっているのに 15 秒なにも届かない（p で止めたときを除く）→ 閉じてつなぎ直す（つないで 4 秒無応答なら基板をリセット）
+async function watchdog() {
+  if (manualOff || busy || !navigator.usb) return;
+  if (!dev || !dev.opened || !reading) { await closeDev(); await autoConnect(); return; }
+  if (!paused && Date.now() - Math.max(lastRx, openedAt) > 15000) {
+    log('# 15 秒受信がないので、つなぎ直します\n'); status('つなぎ直し中', 'ng');
+    await closeDev(); await autoConnect();
+  }
 }
 async function resetBoard() {                  // 自動リセット回路：RTS をオン（EN を Low）→ オフ
   if (!dev || !dev.opened) return;
@@ -173,7 +190,8 @@ async function readLoop(my) {                  // 受信は常に 1 つだけ（
       const r = await dev.transferIn(epIn, 64);
       if (r.data && r.data.byteLength) { lastRx = Date.now(); onText(dec.decode(r.data, { stream: true })); }
     } catch (e) {
-      if (reading) { status('受信エラー：' + e.message, 'ng'); log('受信エラー：' + e.message + '\n'); }
+      if (reading && my === gen) { status('受信エラー（自動でつなぎ直します）', 'ng'); log('受信エラー：' + e.message + '\n'); }
+      if (my === gen) reading = false;
       break;
     }
   }
@@ -184,6 +202,8 @@ function onText(t) {
   let i;
   while ((i = lineBuf.indexOf('\n')) >= 0) {
     const line = lineBuf.slice(0, i).trim(); lineBuf = lineBuf.slice(i + 1);
+    if (line.startsWith('# 出力停止')) paused = true;
+    if (line.startsWith('# 出力再開') || line.startsWith('# o-Terminal')) paused = false;
     if (!line.startsWith('DATA ')) continue;
     const f = {};
     for (const kv of line.slice(5).split(/\s+/)) { const [k, v] = kv.split('='); f[k] = v; }
@@ -334,6 +354,7 @@ function fullLabel() {
 
 setInterval(() => { $('age').textContent = lastRx ? ((Date.now() - lastRx) / 1000).toFixed(0) + ' 秒前' : '--'; }, 500);
 setInterval(checkVersion, 60000);
+setInterval(watchdog, 3000);
 setInterval(saveHist, 60000);
 setInterval(drawAll, 5000);                     // 受信がなくても時間軸を進める
 window.addEventListener('resize', drawAll);
@@ -355,7 +376,7 @@ document.addEventListener('visibilitychange', keepAwake);
 document.addEventListener('click', keepAwake);
 if (navigator.usb) {
   navigator.usb.addEventListener('connect', e => { if (e.device.vendorId === VID) openDevice(e.device); });
-  navigator.usb.addEventListener('disconnect', e => { if (e.device === dev) { reading = false; status('USB が外れました', 'ng'); setButtons(false); } });
+  navigator.usb.addEventListener('disconnect', e => { if (e.device === dev) { reading = false; gen++; status('USB が外れました（つなげば自動で再接続）', 'ng'); setButtons(false); } });
 }
 fullLabel(); keepAwake(); autoConnect(); checkVersion(); setRange(range); $('histInfo').textContent = `保存 ${hist.length} 点`;
 </script>
