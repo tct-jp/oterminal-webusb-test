@@ -29,6 +29,7 @@
   <button id="btnConn" class="main">接続</button>
   <button id="btnDisc" disabled>切断</button>
   <span id="status">未接続</span>
+  <span id="wake" class="small">画面の点灯維持：--</span>
 </div>
 <div class="cards">
   <div class="card"><div class="k">pH</div><span class="v" id="ph">--</span></div>
@@ -143,6 +144,20 @@ async function send(s) {
   await dev.transferOut(epOut, new TextEncoder().encode(s + '\n'));
   log(`> ${s}\n`);
 }
+// 画面の点灯維持（Screen Wake Lock）。別のアプリに切り替えると解除されるので、ページに戻ったらかけ直す
+let wakeLock = null;
+async function keepAwake() {
+  if (!('wakeLock' in navigator)) { $('wake').textContent = '画面の点灯維持：非対応'; return; }
+  if (document.visibilityState !== 'visible' || (wakeLock && !wakeLock.released)) return;
+  try {
+    wakeLock = await navigator.wakeLock.request('screen');
+    $('wake').textContent = '画面の点灯維持：ON';
+    wakeLock.addEventListener('release', () => { $('wake').textContent = '画面の点灯維持：解除（画面を触ると再開）'; });
+  } catch (e) { $('wake').textContent = '画面の点灯維持：失敗（' + e.message + '）'; }
+}
+document.addEventListener('visibilitychange', keepAwake);
+document.addEventListener('click', keepAwake);   // 起動直後に断られたときは、画面を触ったときにかけ直す
+keepAwake();
 setInterval(() => { $('age').textContent = lastRx ? ((Date.now() - lastRx) / 1000).toFixed(0) + ' 秒前' : '--'; }, 500);
 $('btnConn').onclick = connect;
 $('btnDisc').onclick = disconnect;
