@@ -46,15 +46,16 @@
 <div class="row">
   <button data-cmd="s">局番を探す (s)</button>
   <button data-cmd="p">停止／再開 (p)</button>
+  <button id="btnReset">基板をリセット</button>
   <input id="cmd" placeholder="コマンド"><button id="btnSend">送信</button>
 </div>
 <div id="log"></div>
 <p class="small">Chrome で開いてください（Samsung インターネットは WebUSB 非対応）。基板のファーム：pilot/fw/monitor。
 一度許可した基板は、ページを開いたときと USB をつないだときに自動で接続します。新しい版が公開されると 1 分以内に自動で読み込み直します。</p>
 <script>
-const VERSION = '0.4.0';                       // version.json と同じ値にして公開する
+const VERSION = '0.5.0';                       // version.json と同じ値にして公開する
 const VID = 0x1a86, BAUD = 115200;
-let dev = null, epIn = 0, epOut = 0, reading = false, lastRx = 0, lineBuf = '', busy = false;
+let dev = null, epIn = 0, epOut = 0, reading = false, lastRx = 0, lineBuf = '', busy = false, gen = 0;
 const dec = new TextDecoder('utf-8');
 const $ = id => document.getElementById(id);
 $('ver').textContent = 'v' + VERSION;
@@ -115,7 +116,10 @@ async function openDevice(d) {
     await ch340Init();
     log(`接続：VID ${dev.vendorId.toString(16)} PID ${dev.productId.toString(16)}\n`);
     status('接続中', 'ok'); setButtons(true);
-    readLoop();
+    const my = ++gen, openedAt = Date.now();
+    readLoop(my);
+    // 書き込みの直後などで基板が止まっていることがある：4 秒たっても何も届かなければ 1 回だけリセットする
+    setTimeout(() => { if (my === gen && lastRx < openedAt) { log('# 基板から応答がないので、リセットします\n'); resetBoard(); } }, 4000);
   } catch (e) {
     status('接続失敗：' + e.message, 'ng'); log('エラー：' + e.message + '\n');
     try { if (dev && dev.opened) await dev.close(); } catch (_) {}
@@ -136,9 +140,15 @@ async function disconnect() {
   try { await dev.close(); } catch (_) {}
   status('未接続'); setButtons(false);
 }
-async function readLoop() {
+async function resetBoard() {                  // 自動リセット回路：RTS をオン（EN を Low）→ オフ
+  if (!dev || !dev.opened) return;
+  await setLines(false, true);
+  await new Promise(r => setTimeout(r, 150));
+  await setLines(false, false);
+}
+async function readLoop(my) {                  // 受信は常に 1 つだけ（つなぎ直したら古い方は止まる）
   reading = true;
-  while (reading && dev && dev.opened) {
+  while (reading && my === gen && dev && dev.opened) {
     try {
       const r = await dev.transferIn(epIn, 64);
       if (r.data && r.data.byteLength) { lastRx = Date.now(); onText(dec.decode(r.data, { stream: true })); }
@@ -208,6 +218,7 @@ setInterval(checkVersion, 60000);
 $('btnConn').onclick = connectByButton;
 $('btnDisc').onclick = disconnect;
 $('btnFull').onclick = toggleFull;
+$('btnReset').onclick = () => { log('# 基板をリセットします\n'); resetBoard(); };
 $('btnSend').onclick = () => { send($('cmd').value.trim()); $('cmd').value = ''; };
 document.querySelectorAll('button[data-cmd]').forEach(b => b.onclick = () => send(b.dataset.cmd));
 document.addEventListener('fullscreenchange', fullLabel);
