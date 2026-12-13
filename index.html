@@ -30,6 +30,9 @@
   .graph .gh { display: flex; justify-content: space-between; font-size: 14px; color: #666; }
   .graph canvas { width: 100%; height: 130px; display: block; }
   button.sel { background: #1565c0; color: #fff; border-color: #1565c0; }
+  #qrBox { display: none; position: fixed; inset: 0; background: #000a; align-items: center; justify-content: center; z-index: 10; }
+  #qrBox .in { background: #fff; padding: 20px; border-radius: 12px; text-align: center; }
+  #qrBox svg { width: min(70vh, 70vw); height: auto; display: block; }
 </style>
 </head>
 <body>
@@ -67,13 +70,15 @@
   <input id="cmd" placeholder="コマンド"><button id="btnSend">送信</button>
 </div>
 <div id="log"></div>
+<div id="qrBox"><div class="in"><div id="qrImg"></div><div id="qrText" class="small"></div><div style="font-size:16px;margin-top:8px">PC のカメラに向けてください（画面を触ると閉じます）</div></div></div>
 <p class="small">Chrome で開いてください（Samsung インターネットは WebUSB 非対応）。基板のファーム：pilot/fw/monitor。
 センサーの種類は局番で決めます（メーカーの表示器と同じ：1・2＝導電率、3＝pH、4＝ORP、5＝DO、6＝アンモニウム態窒素、7＝濁度 …）。
 局番ごとの上書きはコマンド「type 局番 種類番号」（初期値：6・7 は pH）。
 グラフの記録はこのタブレットの中に 24 時間分（10 秒ごとの平均）残ります。基板の中には 1 分ごとの平均が残り、「基板の記録を CSV で保存」で取り出せます。
 一度許可した基板は、ページを開いたとき・USB をつないだとき・通信が切れたとき（15 秒受信なしも含む）に自動で接続し直します（切断ボタンで切ったときを除く）。新しい版が公開されると 1 分以内に自動で読み込み直します。</p>
+<script src="lib/qrcode-generator-1.4.4.js"></script>
 <script>
-const VERSION = '0.7.1';                       // version.json と同じ値にして公開する
+const VERSION = '0.7.2';                       // version.json と同じ値にして公開する
 const VID = 0x1a86, BAUD = 115200;
 let dev = null, epIn = 0, epOut = 0, reading = false, lastRx = 0, lineBuf = '', busy = false, gen = 0;
 let manualOff = false, paused = false, openedAt = 0;   // manualOff：切断ボタンで切ったときは自動でつなぎ直さない
@@ -325,14 +330,21 @@ function ntfyTopic() {
 function ntfyLabel() {
   $('btnNtfy').textContent = 'ログ送信：' + (ntfy.on ? '入' : '切');
   $('btnNtfy').classList.toggle('sel', ntfy.on);
-  $('ntfyInfo').textContent = ntfy.on ? `送信先 ntfy.sh/${ntfyTopic()}（${new Date(ntfy.until).toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' })} まで、送信 ${ntfy.sent} 件）` : '';
+  $('ntfyInfo').textContent = ntfy.on ? `送信先 ntfy.sh/${ntfyTopic()}〔触ると QR〕（${new Date(ntfy.until).toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' })} まで、送信 ${ntfy.sent} 件）` : '';
 }
 function ntfyToggle() {
   ntfy.on = !ntfy.on; ntfy.q = []; ntfy.sent = 0;
   ntfy.until = Date.now() + NTFY_HOURS * 3600e3;
   if (ntfy.on) ntfy.q.push(`${hhmmss()} 送信開始 page v${VERSION} ${$('status').textContent} センサー ${JSON.stringify(sensors)}`);
   ntfyLabel();
-  if (ntfy.on) ntfyFlush();
+  if (ntfy.on) { ntfyFlush(); showQR(); }
+}
+function showQR() {                             // 送信先を QR で出す（PC のウェブカメラで読む：pilot/tools/qr_read.py）
+  const url = 'https://ntfy.sh/' + ntfyTopic();
+  const qr = qrcode(0, 'M'); qr.addData(url); qr.make();
+  $('qrImg').innerHTML = qr.createSvgTag({ cellSize: 8, margin: 4, scalable: true });
+  $('qrText').textContent = url;
+  $('qrBox').style.display = 'flex';
 }
 async function ntfyFlush() {
   if (!ntfy.on) return;
@@ -533,6 +545,8 @@ $('btnClear').onclick = () => {
 };
 $('btnDump').onclick = startDump;
 $('btnNtfy').onclick = ntfyToggle;
+$('ntfyInfo').onclick = () => { if (ntfy.on) showQR(); };
+$('qrBox').onclick = () => { $('qrBox').style.display = 'none'; };
 $('btnConn').onclick = connectByButton;
 $('btnDisc').onclick = disconnect;
 $('btnFull').onclick = toggleFull;
