@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>o-Terminal pilot WebUSB テスト</title>
+<style>
+  body { font-family: system-ui, "Noto Sans JP", sans-serif; margin: 0; padding: 16px; background: #f4f6f8; color: #222; }
+  h1 { font-size: 20px; margin: 0 0 12px; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; align-items: center; }
+  button { font-size: 18px; padding: 10px 16px; border-radius: 8px; border: 1px solid #888; background: #fff; }
+  button.main { background: #1565c0; color: #fff; border-color: #1565c0; }
+  button:disabled { opacity: .4; }
+  #status { font-size: 16px; padding: 6px 10px; border-radius: 6px; background: #ddd; }
+  #status.ok { background: #c8e6c9; } #status.ng { background: #ffcdd2; }
+  .cards { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
+  .card { background: #fff; border-radius: 10px; padding: 12px 20px; min-width: 180px; box-shadow: 0 1px 3px #0002; }
+  .card .k { font-size: 14px; color: #666; } .card .v { font-size: 48px; font-weight: bold; }
+  .card .u { font-size: 18px; color: #666; margin-left: 4px; }
+  #log { background: #111; color: #9f9; font: 13px/1.4 monospace; height: 320px; overflow-y: auto;
+         padding: 8px; border-radius: 8px; white-space: pre-wrap; }
+  input { font-size: 18px; padding: 8px; width: 120px; }
+  .small { font-size: 13px; color: #666; }
+</style>
+</head>
+<body>
+<h1>o-Terminal pilot WebUSB テスト（CH340K・115200bps）</h1>
+<div class="row">
+  <button id="btnConn" class="main">接続</button>
+  <button id="btnDisc" disabled>切断</button>
+  <span id="status">未接続</span>
+</div>
+<div class="cards">
+  <div class="card"><div class="k">pH</div><span class="v" id="ph">--</span></div>
+  <div class="card"><div class="k">温度</div><span class="v" id="temp">--</span><span class="u">℃</span></div>
+  <div class="card"><div class="k">最後に受信</div><span class="v" id="age" style="font-size:28px">--</span></div>
+</div>
+<div class="row">
+  <button data-cmd="7">局番 7 にする</button>
+  <button data-cmd="s">局番を探す (s)</button>
+  <button data-cmd="p">停止／再開 (p)</button>
+  <input id="cmd" placeholder="コマンド"><button id="btnSend">送信</button>
+</div>
+<div id="log"></div>
+<p class="small">Chrome で開いてください（Samsung インターネットは WebUSB 非対応）。基板のファーム：phk202_rs485_test（起動時の局番は 3。センサーが局番 7 なら「局番 7 にする」）。</p>
+<script>
+// CH340/CH341 を WebUSB で操作する（初期化の手順は Linux ch341.c／usb-serial-for-android と同じ）
+const VID = 0x1a86, BAUD = 115200;
+let dev = null, epIn = 0, epOut = 0, reading = false, lastRx = 0, lineBuf = '';
+const dec = new TextDecoder('utf-8');
+const $ = id => document.getElementById(id);
+
+function log(s) {
+  const L = $('log'); L.textContent += s; if (L.textContent.length > 20000) L.textContent = L.textContent.slice(-15000);
+  L.scrollTop = L.scrollHeight;
+}
+function status(s, cls) { const e = $('status'); e.textContent = s; e.className = cls || ''; }
+
+async function ctrlOut(req, value, index) {
+  const r = await dev.controlTransferOut({ requestType: 'vendor', recipient: 'device', request: req, value, index });
+  if (r.status !== 'ok') throw new Error(`制御転送 0x${req.toString(16)} 失敗：${r.status}`);
+}
+async function ctrlIn(req, value, index, len) {
+  const r = await dev.controlTransferIn({ requestType: 'vendor', recipient: 'device', request: req, value, index }, len);
+  if (r.status !== 'ok') throw new Error(`制御転送 0x${req.toString(16)} 失敗：${r.status}`);
+  return new Uint8Array(r.data.buffer);
+}
+async function setBaud(baud) {
+  let factor = Math.floor(1532620800 / baud), divisor = 3;
+  while (factor > 0xfff0 && divisor > 0) { factor >>= 3; divisor--; }
+  factor = 0x10000 - factor; divisor |= 0x80;
+  await ctrlOut(0x9a, 0x1312, (factor & 0xff00) | divisor);
+  await ctrlOut(0x9a, 0x0f2c, factor & 0xff);
+}
+async function setLines(dtr, rts) {   // 基板の自動リセット回路を動かさないよう、両方オフで使う
+  const v = (dtr ? 1 << 5 : 0) | (rts ? 1 << 6 : 0);
+  await ctrlOut(0xa4, (~v) & 0xffff, 0);
+}
+async function ch340Init() {
+  const ver = await ctrlIn(0x5f, 0, 0, 2);
+  log(`CH340 バージョン 0x${ver[0].toString(16)}\n`);
+  await ctrlOut(0xa1, 0, 0);
+  await setBaud(BAUD);
+  await ctrlIn(0x95, 0x2518, 0, 2);
+  await ctrlOut(0x9a, 0x2518, 0xc3);          // 8N1、送受信を有効
+  await ctrlIn(0x95, 0x0706, 0, 2);
+  await ctrlOut(0xa1, 0x501f, 0xd90a);
+  await setBaud(BAUD);
+  await setLines(false, false);
+}
+
+async function connect() {
+  if (!navigator.usb) { status('このブラウザは WebUSB 非対応（Chrome で開いてください）', 'ng'); return; }
+  try {
+    dev = await navigator.usb.requestDevice({ filters: [{ vendorId: VID }] });
+    log(`選択：${dev.productName || ''} VID ${dev.vendorId.toString(16)} PID ${dev.productId.toString(16)}\n`);
+    await dev.open();
+    if (dev.configuration === null) await dev.selectConfiguration(1);
+    const itf = dev.configuration.interfaces[0];
+    await dev.claimInterface(itf.interfaceNumber);
+    for (const ep of itf.alternate.endpoints) {
+      if (ep.type === 'bulk' && ep.direction === 'in') epIn = ep.endpointNumber;
+      if (ep.type === 'bulk' && ep.direction === 'out') epOut = ep.endpointNumber;
+    }
+    log(`エンドポイント IN ${epIn} / OUT ${epOut}\n`);
+    await ch340Init();
+    status('接続中', 'ok'); $('btnConn').disabled = true; $('btnDisc').disabled = false;
+    readLoop();
+  } catch (e) {
+    status('接続失敗：' + e.message, 'ng'); log('エラー：' + e.message + '\n');
+    try { if (dev && dev.opened) await dev.close(); } catch (_) {}
+  }
+}
+async function disconnect() {
+  reading = false;
+  try { await dev.close(); } catch (_) {}
+  status('未接続'); $('btnConn').disabled = false; $('btnDisc').disabled = true;
+}
+async function readLoop() {
+  reading = true;
+  while (reading && dev && dev.opened) {
+    try {
+      const r = await dev.transferIn(epIn, 64);
+      if (r.data && r.data.byteLength) { lastRx = Date.now(); onText(dec.decode(r.data, { stream: true })); }
+    } catch (e) {
+      if (reading) { status('受信エラー：' + e.message, 'ng'); log('受信エラー：' + e.message + '\n'); }
+      break;
+    }
+  }
+}
+function onText(t) {
+  log(t);
+  lineBuf += t;
+  let i;
+  while ((i = lineBuf.indexOf('\n')) >= 0) {
+    const line = lineBuf.slice(0, i); lineBuf = lineBuf.slice(i + 1);
+    const m = line.match(/pH\s+([\d.]+)\s+温度\s+([-\d.]+)/);
+    if (m) { $('ph').textContent = m[1]; $('temp').textContent = m[2]; }
+  }
+}
+async function send(s) {
+  if (!dev || !dev.opened) return;
+  await dev.transferOut(epOut, new TextEncoder().encode(s + '\n'));
+  log(`> ${s}\n`);
+}
+setInterval(() => { $('age').textContent = lastRx ? ((Date.now() - lastRx) / 1000).toFixed(0) + ' 秒前' : '--'; }, 500);
+$('btnConn').onclick = connect;
+$('btnDisc').onclick = disconnect;
+$('btnSend').onclick = () => { send($('cmd').value.trim()); $('cmd').value = ''; };
+document.querySelectorAll('button[data-cmd]').forEach(b => b.onclick = () => send(b.dataset.cmd));
+if (navigator.usb) navigator.usb.addEventListener('disconnect', e => { if (e.device === dev) { reading = false; status('USB が外れました', 'ng'); $('btnConn').disabled = false; $('btnDisc').disabled = true; } });
+</script>
+</body>
+</html>
