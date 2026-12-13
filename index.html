@@ -24,6 +24,11 @@
          padding: 8px; border-radius: 8px; white-space: pre-wrap; }
   input { font-size: 18px; padding: 8px; width: 120px; }
   .small { font-size: 13px; color: #666; }
+  .graphs { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 12px; margin-bottom: 12px; }
+  .graph { background: #fff; border-radius: 10px; padding: 8px 10px; box-shadow: 0 1px 3px #0002; }
+  .graph .gh { display: flex; justify-content: space-between; font-size: 14px; color: #666; }
+  .graph canvas { width: 100%; height: 180px; display: block; }
+  button.sel { background: #1565c0; color: #fff; border-color: #1565c0; }
 </style>
 </head>
 <body>
@@ -44,6 +49,20 @@
   <div class="card"><div class="k">最後に受信</div><span class="v" id="age" style="font-size:28px">--</span></div>
 </div>
 <div class="row">
+  <span>グラフの幅：</span>
+  <button class="rng" data-sec="600">10分</button>
+  <button class="rng" data-sec="3600">1時間</button>
+  <button class="rng" data-sec="86400">24時間</button>
+  <button id="btnClear">記録を消す</button>
+  <span class="small" id="histInfo"></span>
+</div>
+<div class="graphs">
+  <div class="graph"><div class="gh"><span>pH</span><span id="mm_ph"></span></div><canvas id="g_ph"></canvas></div>
+  <div class="graph"><div class="gh"><span>水温（pH センサー）℃</span><span id="mm_wt"></span></div><canvas id="g_wt"></canvas></div>
+  <div class="graph"><div class="gh"><span>基板の温度 ℃</span><span id="mm_bt"></span></div><canvas id="g_bt"></canvas></div>
+  <div class="graph"><div class="gh"><span>湿度 %RH</span><span id="mm_rh"></span></div><canvas id="g_rh"></canvas></div>
+</div>
+<div class="row">
   <button data-cmd="s">局番を探す (s)</button>
   <button data-cmd="p">停止／再開 (p)</button>
   <button id="btnReset">基板をリセット</button>
@@ -51,9 +70,10 @@
 </div>
 <div id="log"></div>
 <p class="small">Chrome で開いてください（Samsung インターネットは WebUSB 非対応）。基板のファーム：pilot/fw/monitor。
+グラフの記録はこのタブレットの中に 24 時間分（10 秒ごとの平均）残り、ページを読み込み直しても続きから表示します。
 一度許可した基板は、ページを開いたときと USB をつないだときに自動で接続します。新しい版が公開されると 1 分以内に自動で読み込み直します。</p>
 <script>
-const VERSION = '0.5.0';                       // version.json と同じ値にして公開する
+const VERSION = '0.6.0';                       // version.json と同じ値にして公開する
 const VID = 0x1a86, BAUD = 115200;
 let dev = null, epIn = 0, epOut = 0, reading = false, lastRx = 0, lineBuf = '', busy = false, gen = 0;
 const dec = new TextDecoder('utf-8');
@@ -170,12 +190,110 @@ function onText(t) {
     $('ph').textContent = f.ph ?? '--'; $('wt').textContent = f.wt ?? '--';
     $('bt').textContent = f.bt ?? '--'; $('rh').textContent = f.rh ?? '--';
     $('addr').textContent = f.addr && f.addr !== '0' ? `（局番 ${f.addr}）` : '（センサー未検出）';
+    addPoint(f);
   }
 }
 async function send(s) {
   if (!dev || !dev.opened || !s) return;
   await dev.transferOut(epOut, new TextEncoder().encode(s + '\n'));
   log(`> ${s}\n`);
+}
+
+// ---- グラフ用の記録 ----
+// raw：受信した 1 秒ごとの値（メモリのみ、直近 1 時間）。hist：10 秒ごとの平均（localStorage に 24 時間分）。
+// 1 点は [時刻(秒), pH, 水温, 基板温度, 湿度]、読めなかった値は null。
+const KEYS = ['ph', 'wt', 'bt', 'rh'], COLORS = ['#7b1fa2', '#1565c0', '#e65100', '#2e7d32'];
+const STORE = 'oterm_hist_v1', BUCKET = 10, KEEP = 86400;
+let raw = [], hist = [], bucket = null, range = +(localStorage.getItem('oterm_range') || 600), dirty = false;
+try { hist = JSON.parse(localStorage.getItem(STORE) || '[]'); } catch (_) { hist = []; }
+function num(v) { const x = parseFloat(v); return Number.isFinite(x) ? x : null; }
+function addPoint(f) {
+  const t = Date.now() / 1000, vals = KEYS.map(k => num(f[k]));
+  raw.push([t, ...vals]);
+  while (raw.length && raw[0][0] < t - 3600) raw.shift();
+  const b = Math.floor(t / BUCKET) * BUCKET;
+  if (bucket && bucket.t !== b) flushBucket();
+  if (!bucket) bucket = { t: b, s: [0, 0, 0, 0], n: [0, 0, 0, 0] };
+  vals.forEach((v, i) => { if (v !== null) { bucket.s[i] += v; bucket.n[i]++; } });
+  drawAll();
+}
+function flushBucket() {
+  if (!bucket) return;
+  hist.push([bucket.t + BUCKET / 2, ...bucket.s.map((s, i) => bucket.n[i] ? +(s / bucket.n[i]).toFixed(3) : null)]);
+  bucket = null; dirty = true;
+  const lim = Date.now() / 1000 - KEEP;
+  while (hist.length && hist[0][0] < lim) hist.shift();
+}
+function saveHist() {
+  if (!dirty) return;
+  try { localStorage.setItem(STORE, JSON.stringify(hist)); dirty = false; } catch (e) { log('# 記録の保存に失敗：' + e.message + '\n'); }
+  $('histInfo').textContent = `保存 ${hist.length} 点`;
+}
+function series(from) {                         // 古い部分は 10 秒平均、raw がある範囲は 1 秒値
+  if (range > 3600) return hist.filter(p => p[0] >= from);   // 24 時間は 10 秒平均だけで描く
+  const r0 = raw.length ? raw[0][0] : Infinity;
+  const out = hist.filter(p => p[0] >= from && p[0] < r0);
+  for (const p of raw) if (p[0] >= from) out.push(p);
+  return out;
+}
+function drawGraph(i, pts, from, to) {
+  const c = $('g_' + KEYS[i]), dpr = window.devicePixelRatio || 1;
+  const W = c.clientWidth, H = c.clientHeight;
+  if (c.width !== W * dpr || c.height !== H * dpr) { c.width = W * dpr; c.height = H * dpr; }
+  const g = c.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
+  const L = 48, R = 8, T = 6, B = 20, pw = W - L - R, ph = H - T - B;
+  const vs = pts.map(p => p[i + 1]).filter(v => v !== null);
+  g.font = '12px system-ui'; g.fillStyle = '#888'; g.strokeStyle = '#eee'; g.lineWidth = 1;
+  // 時間軸
+  const step = range <= 600 ? 120 : range <= 3600 ? 600 : 3 * 3600;
+  for (let t = Math.ceil(from / step) * step; t <= to; t += step) {
+    const x = L + (t - from) / (to - from) * pw;
+    g.beginPath(); g.moveTo(x, T); g.lineTo(x, T + ph); g.stroke();
+    const d = new Date(t * 1000);
+    g.textAlign = 'center'; g.fillText(`${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`, x, H - 5);
+  }
+  if (!vs.length) { g.textAlign = 'center'; g.fillText('データなし', L + pw / 2, T + ph / 2); $('mm_' + KEYS[i]).textContent = ''; return; }
+  let lo = Math.min(...vs), hi = Math.max(...vs);
+  const minSpan = i === 0 ? 0.2 : i === 3 ? 2 : 1;   // 小さな揺れを大きく見せすぎない
+  if (hi - lo < minSpan) { const m = (hi + lo) / 2; lo = m - minSpan / 2; hi = m + minSpan / 2; }
+  const pad = (hi - lo) * 0.1; lo -= pad; hi += pad;
+  const y = v => T + (hi - v) / (hi - lo) * ph;
+  // 縦軸
+  const raw_ = (hi - lo) / 4, mag = Math.pow(10, Math.floor(Math.log10(raw_)));
+  const ys = [1, 2, 5, 10].map(k => k * mag).find(s => s >= raw_);
+  g.textAlign = 'right';
+  for (let v = Math.ceil(lo / ys) * ys; v <= hi; v += ys) {
+    g.beginPath(); g.moveTo(L, y(v)); g.lineTo(L + pw, y(v)); g.stroke();
+    g.fillText(v.toFixed(ys < 0.1 ? 2 : ys < 1 ? 1 : 0), L - 4, y(v) + 4);
+  }
+  // 線（30 秒以上あいたところは切る）
+  const gap = range <= 3600 ? 30 : 60;
+  g.strokeStyle = COLORS[i]; g.lineWidth = 2; g.beginPath();
+  let prev = null;
+  for (const p of pts) {
+    const v = p[i + 1];
+    if (v === null) { prev = null; continue; }
+    const x = L + (p[0] - from) / (to - from) * pw;
+    if (prev === null || p[0] - prev > gap) g.moveTo(x, y(v)); else g.lineTo(x, y(v));
+    prev = p[0];
+  }
+  g.stroke();
+  const d = i === 0 ? 2 : 1;
+  $('mm_' + KEYS[i]).textContent = `最小 ${Math.min(...vs).toFixed(d)}　最大 ${Math.max(...vs).toFixed(d)}`;
+}
+let drawPending = false;
+function drawAll() {
+  if (drawPending) return; drawPending = true;
+  requestAnimationFrame(() => {
+    drawPending = false;
+    const to = Date.now() / 1000, from = to - range, pts = series(from);
+    for (let i = 0; i < 4; i++) drawGraph(i, pts, from, to);
+  });
+}
+function setRange(sec) {
+  range = sec; localStorage.setItem('oterm_range', sec);
+  document.querySelectorAll('.rng').forEach(b => b.classList.toggle('sel', +b.dataset.sec === sec));
+  drawAll();
 }
 
 // ---- 画面の点灯維持（Screen Wake Lock）。別のアプリに切り替えると解除されるので、戻ったらかけ直す ----
@@ -197,6 +315,7 @@ async function checkVersion() {
     const v = (await r.json()).version;
     if (v && v !== VERSION) {
       log(`# 新しい版 v${v} を読み込みます\n`);
+      flushBucket(); saveHist();
       location.replace(location.pathname + '?v=' + encodeURIComponent(v));   // キャッシュの古いページを避ける
     }
   } catch (_) { /* オフライン時などは次の回に */ }
@@ -215,6 +334,16 @@ function fullLabel() {
 
 setInterval(() => { $('age').textContent = lastRx ? ((Date.now() - lastRx) / 1000).toFixed(0) + ' 秒前' : '--'; }, 500);
 setInterval(checkVersion, 60000);
+setInterval(saveHist, 60000);
+setInterval(drawAll, 5000);                     // 受信がなくても時間軸を進める
+window.addEventListener('resize', drawAll);
+window.addEventListener('pagehide', () => { flushBucket(); saveHist(); });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') { flushBucket(); saveHist(); } });
+document.querySelectorAll('.rng').forEach(b => b.onclick = () => setRange(+b.dataset.sec));
+$('btnClear').onclick = () => {
+  if (!confirm('グラフの記録をすべて消します。よろしいですか？')) return;
+  raw = []; hist = []; bucket = null; localStorage.removeItem(STORE); $('histInfo').textContent = ''; drawAll();
+};
 $('btnConn').onclick = connectByButton;
 $('btnDisc').onclick = disconnect;
 $('btnFull').onclick = toggleFull;
@@ -228,7 +357,7 @@ if (navigator.usb) {
   navigator.usb.addEventListener('connect', e => { if (e.device.vendorId === VID) openDevice(e.device); });
   navigator.usb.addEventListener('disconnect', e => { if (e.device === dev) { reading = false; status('USB が外れました', 'ng'); setButtons(false); } });
 }
-fullLabel(); keepAwake(); autoConnect(); checkVersion();
+fullLabel(); keepAwake(); autoConnect(); checkVersion(); setRange(range); $('histInfo').textContent = `保存 ${hist.length} 点`;
 </script>
 </body>
 </html>
