@@ -78,7 +78,7 @@
 一度許可した基板は、ページを開いたとき・USB をつないだとき・通信が切れたとき（15 秒受信なしも含む）に自動で接続し直します（切断ボタンで切ったときを除く）。新しい版が公開されると 1 分以内に自動で読み込み直します。</p>
 <script src="lib/qrcode-generator-1.4.4.js"></script>
 <script>
-const VERSION = '0.7.2';                       // version.json と同じ値にして公開する
+const VERSION = '0.7.3';                       // version.json と同じ値にして公開する
 const VID = 0x1a86, BAUD = 115200;
 let dev = null, epIn = 0, epOut = 0, reading = false, lastRx = 0, lineBuf = '', busy = false, gen = 0;
 let manualOff = false, paused = false, openedAt = 0;   // manualOff：切断ボタンで切ったときは自動でつなぎ直さない
@@ -313,10 +313,12 @@ function fmtDate(sec) {
 }
 
 // ---- デバッグ用のログ送信（ntfy.sh、送るだけの一方通行。ページは ntfy.sh から何も読まない）----
-// 送り先の名前はタブレットで作る（公開しているこのコードには書かない）。1 分に 1 件にまとめ、3 時間で自動で切る。
+// 送り先の名前はタブレットで作る（公開しているこのコードには書かない）。15 秒に 1 件にまとめ、30 分で自動で切る（最大 120 件。無料の上限対策）。
+// 入／切と終わりの時刻は localStorage に残し、版の自動切り替えで読み込み直しても続ける。
 // 読む側：curl -s "https://ntfy.sh/<名前>/json?poll=1&since=1h"
-const NTFY_HOURS = 3;
+const NTFY_MIN = 30, NTFY_EVERY = 15000;
 var ntfy = { on: false, q: [], lastData: 0, until: 0, pauseUntil: 0, sent: 0 };
+{ const u = +localStorage.getItem('oterm_ntfy_until') || 0; if (u > Date.now()) { ntfy.on = true; ntfy.until = u; ntfy.q.push(`${hhmmss()} ページを読み込み直しました page v${VERSION}`); } }
 function hhmmss() { const d = new Date(), z = n => String(n).padStart(2, '0'); return `${z(d.getHours())}:${z(d.getMinutes())}:${z(d.getSeconds())}`; }
 function ntfyTopic() {
   let t = localStorage.getItem('oterm_ntfy_topic');
@@ -334,7 +336,8 @@ function ntfyLabel() {
 }
 function ntfyToggle() {
   ntfy.on = !ntfy.on; ntfy.q = []; ntfy.sent = 0;
-  ntfy.until = Date.now() + NTFY_HOURS * 3600e3;
+  ntfy.until = Date.now() + NTFY_MIN * 60e3;
+  localStorage.setItem('oterm_ntfy_until', ntfy.on ? ntfy.until : 0);
   if (ntfy.on) ntfy.q.push(`${hhmmss()} 送信開始 page v${VERSION} ${$('status').textContent} センサー ${JSON.stringify(sensors)}`);
   ntfyLabel();
   if (ntfy.on) { ntfyFlush(); showQR(); }
@@ -348,7 +351,7 @@ function showQR() {                             // 送信先を QR で出す（P
 }
 async function ntfyFlush() {
   if (!ntfy.on) return;
-  if (Date.now() > ntfy.until) { ntfy.on = false; ntfyLabel(); return; }
+  if (Date.now() > ntfy.until) { ntfy.on = false; localStorage.setItem('oterm_ntfy_until', 0); ntfyLabel(); return; }
   if (!ntfy.q.length || Date.now() < ntfy.pauseUntil) return;
   let body = `[page v${VERSION} ${$('status').textContent}]\n` + ntfy.q.join('\n');
   ntfy.q = [];
@@ -532,7 +535,7 @@ function fullLabel() {
 setInterval(() => { $('age').textContent = lastRx ? ((Date.now() - lastRx) / 1000).toFixed(0) + ' 秒前' : '--'; }, 500);
 setInterval(checkVersion, 60000);
 setInterval(watchdog, 3000);
-setInterval(ntfyFlush, 60000);
+setInterval(ntfyFlush, NTFY_EVERY);
 setInterval(saveHist, 60000);
 setInterval(drawAll, 5000);                     // 受信がなくても時間軸を進める
 window.addEventListener('resize', drawAll);
@@ -560,7 +563,7 @@ if (navigator.usb) {
   navigator.usb.addEventListener('connect', e => { if (e.device.vendorId === VID) openDevice(e.device); });
   navigator.usb.addEventListener('disconnect', e => { if (e.device === dev) { reading = false; gen++; status('USB が外れました（つなげば自動で再接続）', 'ng'); setButtons(false); } });
 }
-buildSensorUI(); saveHist();
+buildSensorUI(); saveHist(); ntfyLabel();
 fullLabel(); keepAwake(); autoConnect(); checkVersion(); setRange(range); $('histInfo').textContent = `保存 ${hist.length} 点`;
 </script>
 </body>
