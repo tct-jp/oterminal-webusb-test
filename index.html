@@ -63,6 +63,7 @@
   <button data-cmd="i">基板の情報</button>
   <button data-cmd="p">停止／再開 (p)</button>
   <button id="btnReset">基板をリセット</button>
+  <button id="btnNtfy">ログ送信：切</button><span class="small" id="ntfyInfo"></span>
   <input id="cmd" placeholder="コマンド"><button id="btnSend">送信</button>
 </div>
 <div id="log"></div>
@@ -72,7 +73,7 @@
 グラフの記録はこのタブレットの中に 24 時間分（10 秒ごとの平均）残ります。基板の中には 1 分ごとの平均が残り、「基板の記録を CSV で保存」で取り出せます。
 一度許可した基板は、ページを開いたとき・USB をつないだとき・通信が切れたとき（15 秒受信なしも含む）に自動で接続し直します（切断ボタンで切ったときを除く）。新しい版が公開されると 1 分以内に自動で読み込み直します。</p>
 <script>
-const VERSION = '0.7.0';                       // version.json と同じ値にして公開する
+const VERSION = '0.7.1';                       // version.json と同じ値にして公開する
 const VID = 0x1a86, BAUD = 115200;
 let dev = null, epIn = 0, epOut = 0, reading = false, lastRx = 0, lineBuf = '', busy = false, gen = 0;
 let manualOff = false, paused = false, openedAt = 0;   // manualOff：切断ボタンで切ったときは自動でつなぎ直さない
@@ -94,6 +95,7 @@ const typeUnit = t => (TYPES[t] || [, ''])[1];
 let sensors = JSON.parse(localStorage.getItem('oterm_sens') || '[]');   // [[局番, 種類], ...]（基板の SENS 行で更新）
 
 function log(s) {
+  if (ntfy && ntfy.on) for (const ln of s.split('\n')) if (ln && !ln.startsWith('DATA ')) ntfy.q.push(hhmmss() + ' ' + ln);
   const L = $('log'); L.textContent += s; if (L.textContent.length > 20000) L.textContent = L.textContent.slice(-15000);
   L.scrollTop = L.scrollHeight;
 }
@@ -253,6 +255,7 @@ function onData(line) {
     if (et) et.textContent = vals['t' + a] == null ? '' : `温度 ${vals['t' + a].toFixed(1)} ℃`;
   }
   addPoint(vals);
+  if (ntfy.on && Date.now() - ntfy.lastData >= 10000) { ntfy.lastData = Date.now(); ntfy.q.push(hhmmss() + ' ' + line); }
   if (!timeSent) { timeSent = true; send('t ' + Math.floor(Date.now() / 1000)); }   // 基板に時刻を合わせる（古いファームは無視）
 }
 function fmtVal(v, ty) { return v.toFixed((TYPES[ty] || [, , 2])[2]); }
@@ -302,6 +305,48 @@ function finishDump() {
 function fmtDate(sec) {
   const d = new Date(sec * 1000), z = n => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())} ${z(d.getHours())}:${z(d.getMinutes())}:${z(d.getSeconds())}`;
+}
+
+// ---- デバッグ用のログ送信（ntfy.sh、送るだけの一方通行。ページは ntfy.sh から何も読まない）----
+// 送り先の名前はタブレットで作る（公開しているこのコードには書かない）。1 分に 1 件にまとめ、3 時間で自動で切る。
+// 読む側：curl -s "https://ntfy.sh/<名前>/json?poll=1&since=1h"
+const NTFY_HOURS = 3;
+var ntfy = { on: false, q: [], lastData: 0, until: 0, pauseUntil: 0, sent: 0 };
+function hhmmss() { const d = new Date(), z = n => String(n).padStart(2, '0'); return `${z(d.getHours())}:${z(d.getMinutes())}:${z(d.getSeconds())}`; }
+function ntfyTopic() {
+  let t = localStorage.getItem('oterm_ntfy_topic');
+  if (!t) {
+    const b = crypto.getRandomValues(new Uint8Array(12));
+    t = 'oterm-' + Array.from(b, x => x.toString(16).padStart(2, '0')).join('');
+    localStorage.setItem('oterm_ntfy_topic', t);
+  }
+  return t;
+}
+function ntfyLabel() {
+  $('btnNtfy').textContent = 'ログ送信：' + (ntfy.on ? '入' : '切');
+  $('btnNtfy').classList.toggle('sel', ntfy.on);
+  $('ntfyInfo').textContent = ntfy.on ? `送信先 ntfy.sh/${ntfyTopic()}（${new Date(ntfy.until).toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' })} まで、送信 ${ntfy.sent} 件）` : '';
+}
+function ntfyToggle() {
+  ntfy.on = !ntfy.on; ntfy.q = []; ntfy.sent = 0;
+  ntfy.until = Date.now() + NTFY_HOURS * 3600e3;
+  if (ntfy.on) ntfy.q.push(`${hhmmss()} 送信開始 page v${VERSION} ${$('status').textContent} センサー ${JSON.stringify(sensors)}`);
+  ntfyLabel();
+  if (ntfy.on) ntfyFlush();
+}
+async function ntfyFlush() {
+  if (!ntfy.on) return;
+  if (Date.now() > ntfy.until) { ntfy.on = false; ntfyLabel(); return; }
+  if (!ntfy.q.length || Date.now() < ntfy.pauseUntil) return;
+  let body = `[page v${VERSION} ${$('status').textContent}]\n` + ntfy.q.join('\n');
+  ntfy.q = [];
+  while (new TextEncoder().encode(body).length > 3800) body = body.slice(0, body.lastIndexOf('\n'));   // 4KB を超えると添付扱いになるため
+  try {
+    const r = await fetch('https://ntfy.sh/' + ntfyTopic(), { method: 'POST', body });
+    if (r.status === 429) { ntfy.pauseUntil = Date.now() + 600e3; $('ntfyInfo').textContent = '送信の上限（10 分待ちます）'; return; }
+    if (r.ok) ntfy.sent++;
+  } catch (_) { /* オフラインなら次の回に */ }
+  ntfyLabel();
 }
 
 // ---- 画面の部品（見つかったセンサーごとにカードとグラフを足す） ----
@@ -475,6 +520,7 @@ function fullLabel() {
 setInterval(() => { $('age').textContent = lastRx ? ((Date.now() - lastRx) / 1000).toFixed(0) + ' 秒前' : '--'; }, 500);
 setInterval(checkVersion, 60000);
 setInterval(watchdog, 3000);
+setInterval(ntfyFlush, 60000);
 setInterval(saveHist, 60000);
 setInterval(drawAll, 5000);                     // 受信がなくても時間軸を進める
 window.addEventListener('resize', drawAll);
@@ -486,6 +532,7 @@ $('btnClear').onclick = () => {
   raw = []; hist = []; bucket = null; localStorage.removeItem(STORE); localStorage.removeItem('oterm_hist_v1'); $('histInfo').textContent = ''; drawAll();
 };
 $('btnDump').onclick = startDump;
+$('btnNtfy').onclick = ntfyToggle;
 $('btnConn').onclick = connectByButton;
 $('btnDisc').onclick = disconnect;
 $('btnFull').onclick = toggleFull;
