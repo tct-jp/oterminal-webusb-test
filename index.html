@@ -27,7 +27,7 @@
   .graphs { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 12px; margin-bottom: 12px; }
   .graph { background: #fff; border-radius: 10px; padding: 8px 10px; box-shadow: 0 1px 3px #0002; }
   .graph .gh { display: flex; justify-content: space-between; font-size: 14px; color: #666; }
-  .graph canvas { width: 100%; height: 180px; display: block; }
+  .graph canvas { width: 100%; height: 130px; display: block; }
   button.sel { background: #1565c0; color: #fff; border-color: #1565c0; }
 </style>
 </head>
@@ -73,7 +73,7 @@
 グラフの記録はこのタブレットの中に 24 時間分（10 秒ごとの平均）残り、ページを読み込み直しても続きから表示します。
 一度許可した基板は、ページを開いたときと USB をつないだときに自動で接続します。新しい版が公開されると 1 分以内に自動で読み込み直します。</p>
 <script>
-const VERSION = '0.6.0';                       // version.json と同じ値にして公開する
+const VERSION = '0.6.1';                       // version.json と同じ値にして公開する
 const VID = 0x1a86, BAUD = 115200;
 let dev = null, epIn = 0, epOut = 0, reading = false, lastRx = 0, lineBuf = '', busy = false, gen = 0;
 const dec = new TextDecoder('utf-8');
