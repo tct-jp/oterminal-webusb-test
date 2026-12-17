@@ -1,6 +1,6 @@
 {
-  "name": "o-Terminal pilot monitor（RS-485 センサー複数＋温湿度＋1分記録）",
-  "version": "0.3.0",
+  "name": "sensor monitor（RS-485 センサー複数＋温湿度＋1分記録）",
+  "version": "0.3.1",
   "chip": "ESP32-S3",
   "files": [
     {

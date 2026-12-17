@@ -1,6 +1,6 @@
 {
-  "name": "o-Terminal pilot モニター",
-  "short_name": "o-Terminal",
+  "name": "センサーモニター",
+  "short_name": "センサー",
   "start_url": "./",
   "scope": "./",
   "display": "fullscreen",

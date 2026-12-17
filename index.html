@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>o-Terminal pilot モニター</title>
+<title>センサーモニター</title>
 <link rel="manifest" href="manifest.webmanifest">
 <meta name="theme-color" content="#1565c0">
 <style>
@@ -36,7 +36,7 @@
 </style>
 </head>
 <body>
-<h1>o-Terminal pilot モニター <span id="ver"></span></h1>
+<h1>センサーモニター <span id="ver"></span></h1>
 <div class="row">
   <button id="btnConn" class="main">接続</button>
   <button id="btnDisc" disabled>切断</button>
@@ -71,14 +71,14 @@
 </div>
 <div id="log"></div>
 <div id="qrBox"><div class="in"><div id="qrImg"></div><div id="qrText" class="small"></div><div style="font-size:16px;margin-top:8px">PC のカメラに向けてください（画面を触ると閉じます）</div></div></div>
-<p class="small">Chrome で開いてください（Samsung インターネットは WebUSB 非対応）。基板のファーム：pilot/fw/monitor。
+<p class="small">Chrome で開いてください（Samsung インターネットは WebUSB 非対応）。基板のファーム：fw/monitor。
 センサーの種類は局番で決めます（メーカーの表示器と同じ：1・2＝導電率、3＝pH、4＝ORP、5＝DO、6＝アンモニウム態窒素、7＝濁度 …）。
 局番ごとの上書きはコマンド「type 局番 種類番号」（初期値：6・7 は pH）。
 グラフの記録はこのタブレットの中に 24 時間分（10 秒ごとの平均）残ります。基板の中には 1 分ごとの平均が残り、「基板の記録を CSV で保存」で取り出せます。
 一度許可した基板は、ページを開いたとき・USB をつないだとき・通信が切れたとき（15 秒受信なしも含む）に自動で接続し直します（切断ボタンで切ったときを除く）。新しい版が公開されると 1 分以内に自動で読み込み直します。</p>
 <script src="lib/qrcode-generator-1.4.4.js"></script>
 <script>
-const VERSION = '0.7.3';                       // version.json と同じ値にして公開する
+const VERSION = '0.7.4';                       // version.json と同じ値にして公開する
 const VID = 0x1a86, BAUD = 115200;
 let dev = null, epIn = 0, epOut = 0, reading = false, lastRx = 0, lineBuf = '', busy = false, gen = 0;
 let manualOff = false, paused = false, openedAt = 0;   // manualOff：切断ボタンで切ったときは自動でつなぎ直さない
@@ -226,7 +226,8 @@ function onText(t) {
     if (line.startsWith('LOG ')) { if (dumpRows) { dumpRows.push(line.slice(4)); if (dumpRows.length % 500 === 0) status(`記録を受信中 ${dumpRows.length} 行`, 'ok'); } continue; }
     log(line + '\n');
     if (line.startsWith('# 出力停止')) paused = true;
-    if (line.startsWith('# o-Terminal')) { paused = false; timeSent = false; }
+    if (/^#.*fw v\d+\.\d+\.\d+$/.test(line))  // 起動行（版の表示で見分ける）
+      { paused = false; timeSent = false; }
     if (line.startsWith('# 出力再開')) paused = false;
     if (line.startsWith('# LOG BEGIN')) dumpRows = [];
     if (line.startsWith('# LOG END')) finishDump();
@@ -300,7 +301,7 @@ function finishDump() {
     for (const c of cols) { const s = r.s[c.a]; cells.push(s && s.v != null ? s.v : '', s && s.t != null ? s.t : ''); }
     lines.push(cells.join(','));
   }
-  const name = `oterminal_log_${fmtDate(Date.now() / 1000).replace(/[-: ]/g, '').slice(0, 12)}.csv`;
+  const name = `sensor_log_${fmtDate(Date.now() / 1000).replace(/[-: ]/g, '').slice(0, 12)}.csv`;
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob(['﻿' + lines.join('\r\n')], { type: 'text/csv' }));   // BOM 付き（Excel で文字化けしない）
   a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 10000);
@@ -342,7 +343,7 @@ function ntfyToggle() {
   ntfyLabel();
   if (ntfy.on) { ntfyFlush(); showQR(); }
 }
-function showQR() {                             // 送信先を QR で出す（PC のウェブカメラで読む：pilot/tools/qr_read.py）
+function showQR() {                             // 送信先を QR で出す（PC のウェブカメラで読む：tools/qr_read.py）
   const url = 'https://ntfy.sh/' + ntfyTopic();
   const qr = qrcode(0, 'M'); qr.addData(url); qr.make();
   $('qrImg').innerHTML = qr.createSvgTag({ cellSize: 8, margin: 4, scalable: true });
